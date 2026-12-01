@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coupled photosynthesis, stomatal conductance and energy balance model</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --fg:#1f2328; --muted:#59636e; --line:#d1d9e0; --accent:#440154; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:#fff; }
+  main { max-width:1200px; margin:0 auto; }
+  h1 { font-size:24px; margin:0 0 16px; }
+  h2 { font-size:17px; margin:0 0 10px; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:8px 32px; }
+  .ctl { margin:0 0 14px; }
+  .ctl label { display:flex; justify-content:space-between; gap:8px; font-size:14px; }
+  .ctl output { font-variant-numeric:tabular-nums; font-weight:600; }
+  .ctl input[type=range] { width:100%; accent-color:var(--accent); }
+  .ends { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); }
+  #graph { width:100%; height:480px; margin:8px 0 16px; }
+  #status { font-size:12px; color:var(--muted); min-height:1em; }
+  footer { margin-top:24px; font-size:14px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Coupled photosynthesis, stomatal conductance and energy balance model</h1>
+  <div class="cols" id="plant"></div>
+  <div id="graph"></div>
+  <div class="cols" id="climate"></div>
+  <div id="status" aria-live="polite"></div>
+  <footer>Adjust the parameters using the sliders to see how they affect the simulation.</footer>
+</main>
+<script src="plotly.min.js"></script>
+<script src="model.js"></script>
+<script>
+(function () {
+  // [key, label, min, max, step, default, column]
+  const PLANT = [
+    ['k',       'k (J m⁻² K⁻¹)',                          700, 900, 10,   800, 0],
+    ['Vcmax25', 'Vcmax25 (μmol m⁻² s⁻¹)',                 100, 200, 5,    141, 0],
+    ['Jmax25',  'Jmax25 (μmol m⁻² s⁻¹)',                  100, 250, 5,    186, 0],
+    ['gm25',    'gm25 (mol m⁻² s⁻¹ Pa⁻¹)',                1,   5,   0.1,  3.2, 0],
+    ['Abs',     'Abs (Leaf Absorbance)',                  0.5, 1.0, 0.05, 0.84, 0],
+    ['Abssw',   'Abssw (Shortwave Absorbance)',           0.3, 0.7, 0.05, 0.5, 1],
+    ['Curv',    'Curv (Curvature of J/PAR Response)',     0.5, 1.0, 0.05, 0.7, 1],
+    ['Rd25',    'Rd25 (Respiration at 25°C)',             0.5, 3.0, 0.1,  1.5, 1],
+    ['tauAi',   'tauAi (Time Constant of A Increase)',   100, 500, 10,   300, 1],
+    ['tauAd',   'tauAd (Time Constant of A Decrease)',    0.5, 2.0, 0.1,  1.0, 1],
+    ['g0',      'g0 (Nocturnal gs)',                      0.01, 0.1, 0.01, 0.05, 2],
+    ['g1',      'g1 (Slope of A/gs Relationship)',        5,   15,  0.5,  11,  2],
+    ['Ds0',     'Ds0 (Sensitivity for VPD Response)',     1,   3,   0.1,  1.5, 2],
+    ['tauGi',   'tauGi (Time Constant of gs Increase)',   500, 1500, 50,  900, 2],
+    ['tauGd',   'tauGd (Time Constant of gs Decrease)',   200, 600, 20,   450, 2],
+  ];
+  const CLIMATE = [
+    ['maxPAR', 'Maximum PAR [μmol m⁻² s⁻¹]',             500, 2000, 100, 1500],
+    ['Ca',     'CO₂ Concentration (Ca) [μmol mol⁻¹]',    250, 800,  10,  425],
+    ['Tair',   'Air temperature (Tair) [°C]',            18,  35,   1,   32],
+    ['RH',     'Relative Humidity (RH) [%]',             35,  100,  5,   50],
+  ];
+
+  const values = {};
+  const decimals = (step) => (String(step).split('.')[1] || '').length;
+
+  function addControl(parent, key, label, min, max, step, def) {
+    values[key] = def;
+    const d = decimals(step);
+    const wrap = document.createElement('div');
+    wrap.className = 'ctl';
+    const id = 'c-' + key;
+    wrap.innerHTML =
+      '<label for="' + id + '"><span>' + label + '</span><output id="o-' + id + '">' + def.toFixed(d) + '</output></label>' +
+      '<input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + def + '">' +
+      '<div class="ends"><span>' + min + '</span><span>' + max + '</span></div>';
+    parent.appendChild(wrap);
+    const input = wrap.querySelector('input'), out = wrap.querySelector('output');
+    input.addEventListener('input', () => {
+      values[key] = parseFloat(input.value);
+      out.textContent = values[key].toFixed(d);
+      schedule();
+    });
+  }
+
+  const cols = [0, 1, 2].map(() => { const c = document.createElement('div'); document.getElementById('plant').appendChild(c); return c; });
+  cols[0].insertAdjacentHTML('afterbegin', '<h2>Plant Parameters</h2>');
+  cols[1].insertAdjacentHTML('afterbegin', '<h2>&nbsp;</h2>');
+  cols[2].insertAdjacentHTML('afterbegin', '<h2>&nbsp;</h2>');
+  PLANT.forEach((p) => addControl(cols[p[6]], p[0], p[1], p[2], p[3], p[4], p[5]));
+  const climate = document.getElementById('climate');
+  const climateCol = document.createElement('div');
+  climate.appendChild(climateCol);
+  climateCol.insertAdjacentHTML('afterbegin', '<h2>Climate</h2>');
+  CLIMATE.forEach((c) => addControl(climateCol, c[0], c[1], c[2], c[3], c[4], c[5]));
+
+  // Legend labels and colours kept as in the original app.
+  const TRACES = [
+    { name: 'gb = 0.10', color: '#440154' },
+    { name: 'gb = 0.15', color: '#ffa600' },
+    { name: 'gb = 0.30', color: '#35B779' },
+    { name: 'gb = 1',    color: '#00b2c9' },
+  ];
+  const time = Array.from({ length: 5761 }, (_, i) => i * 10);
+  const layout = {
+    xaxis: { title: { text: 'Time (seconds)' } },
+    yaxis: { title: { text: 'Photosynthesis Rate (μmol m⁻² s⁻¹)' } },
+    margin: { t: 20, r: 20 },
+    legend: { orientation: 'v' },
+  };
+  const config = { responsive: true, displaylogo: false };
+  const status = document.getElementById('status');
+  let timer = null, drawn = false;
+
+  function run() {
+    timer = null;
+    const t0 = performance.now();
+    const params = {};
+    PLANT.forEach((p) => { params[p[0]] = values[p[0]]; });
+    const env = { maxPAR: values.maxPAR, Ca: values.Ca, Tair: values.Tair, RH: values.RH / 100.0 };
+    let res;
+    try { res = PhotoModel.simulate(params, env); }
+    catch (e) { status.textContent = 'Calculation failed for these settings: ' + e.message; return; }
+    const data = res.map((r, i) => ({ x: time, y: Array.from(r[1]), mode: 'lines', type: 'scatter',
+      name: TRACES[i].name, line: { color: TRACES[i].color } }));
+    if (!drawn) { Plotly.newPlot('graph', data, layout, config); drawn = true; }
+    else Plotly.react('graph', data, layout, config);
+    status.textContent = 'Calculated in ' + Math.round(performance.now() - t0) + ' ms';
+  }
+  function schedule() {
+    if (timer !== null) clearTimeout(timer);
+    status.textContent = 'Calculating…';
+    timer = setTimeout(run, 120);
+  }
+  run();
+})();
+</script>
+</body>
+</html>
